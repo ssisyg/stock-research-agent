@@ -15,7 +15,7 @@ services:
     env_file:
       - .env
     environment:
-      # 覆盖 .env 里的 REDIS_URL（如果有的话），确保容器间用服务名互相访问
+      # Override REDIS_URL from .env (if set) so containers reach each other by service name
       - REDIS_URL=redis://redis:6379/0
     depends_on:
       - redis

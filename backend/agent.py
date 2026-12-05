@@ -28,7 +28,7 @@ from sentence_transformers import SentenceTransformer
 
 
 # =========================
-# 全局加载
+# Global loading
 # =========================
 BEST_MODEL   = joblib.load("data/models/best_model.pkl")
 BEST_NAME    = joblib.load("data/models/best_model_name.pkl")
@@ -42,10 +42,10 @@ try:
 except FileNotFoundError:
     SIMILAR_CASE_INDEX = None
     SIMILAR_CASE_INFO  = None
-    print("警告: similar_case_index 未找到，SimilarCaseTool 将不可用")
+    print("Warning: similar_case_index not found; SimilarCaseTool will be unavailable")
 
 
-# notebook 08 QuantTool 用的预计算特征缓存（已经过 scaler，直接送模型）
+# Precomputed feature cache for QuantTool (from notebook 08; already scaled, fed directly to the model)
 X_TEST_CACHE = pd.read_csv("data/ml/X_test.csv",   index_col=0, parse_dates=True)
 META_CACHE   = pd.read_csv("data/ml/test_meta.csv", index_col=0, parse_dates=True)
 print(f"X_TEST_CACHE: {X_TEST_CACHE.shape}, tickers: {META_CACHE['ticker'].nunique()}")
@@ -53,7 +53,7 @@ print(f"X_TEST_CACHE: {X_TEST_CACHE.shape}, tickers: {META_CACHE['ticker'].nuniq
 print("Loading Sentence Transformer...")
 EMBEDDER = SentenceTransformer("all-MiniLM-L6-v2")
 
-# ticker -> sector 映射，供 RAGTool 检索行业/宏观新闻使用
+# ticker -> sector mapping, used by RAGTool to retrieve sector/macro news
 SECTOR_MAP = {
     "NVDA": "semiconductor", "AMD": "semiconductor", "INTC": "semiconductor",
     "QCOM": "semiconductor", "AVGO": "semiconductor", "MU": "semiconductor",
@@ -98,7 +98,7 @@ except Exception:
 
 
 # =========================
-# 宏观/行业新闻 Collection（独立于按ticker的新闻，用于RAGTool补充信息增量）
+# Macro/sector news collection (separate from per-ticker news; gives RAGTool extra context)
 # =========================
 try:
     MACRO_COLLECTION = CHROMA_CLIENT.get_collection("macro_sector_news")
@@ -125,7 +125,7 @@ except Exception:
         print(f"MacroChromaDB built ({len(df_macro)} docs)")
     else:
         MACRO_COLLECTION = None
-        print("警告: 未找到 data/news/macro_sector_news.csv，请先运行 scripts/build_macro_news.py")
+        print("Warning: data/news/macro_sector_news.csv not found; run scripts/build_macro_news.py first")
 
 
 # =========================
@@ -145,8 +145,8 @@ llm = ChatOpenAI(
 # =========================
 def _load_local_ohlcv(ticker: str, min_rows: int = 60) -> pd.DataFrame | None:
     """
-    优先从本地 data/raw/{ticker}_price.csv 加载 OHLCV 数据。
-    文件不存在或行数不足时返回 None。
+    Load OHLCV data from local data/raw/{ticker}_price.csv first.
+    Return None if the file is missing or has too few rows.
     """
     path = f"data/raw/{ticker}_price.csv"
     if not os.path.exists(path):
@@ -154,7 +154,7 @@ def _load_local_ohlcv(ticker: str, min_rows: int = 60) -> pd.DataFrame | None:
     try:
         df = pd.read_csv(path, header=[0, 1], index_col=0)
         df.index = pd.to_datetime(df.index)
-        df.columns = df.columns.get_level_values(0)   # 拍平多级列名
+        df.columns = df.columns.get_level_values(0)   # flatten MultiIndex columns
         df = df.dropna().sort_index()
         if len(df) < min_rows:
             return None
@@ -165,7 +165,7 @@ def _load_local_ohlcv(ticker: str, min_rows: int = 60) -> pd.DataFrame | None:
 
 def _fetch_yfinance(ticker: str, period: str = "6mo",
                     min_rows: int = 60, max_attempts: int = 3) -> pd.DataFrame | None:
-    """带指数退避的 yfinance 拉取，作为本地数据的备用来源。"""
+    """Fetch from yfinance with exponential backoff, as a fallback to local data."""
     for attempt in range(max_attempts):
         try:
             hist = yf.Ticker(ticker).history(period=period, auto_adjust=True)
@@ -173,7 +173,7 @@ def _fetch_yfinance(ticker: str, period: str = "6mo",
                 return hist
         except Exception:
             pass
-        time.sleep(2 ** (attempt + 1))   # 2 → 4 → 8 秒
+        time.sleep(2 ** (attempt + 1))   # 2 -> 4 -> 8 seconds
     return None
 
 
@@ -181,11 +181,11 @@ def _fetch_yfinance(ticker: str, period: str = "6mo",
 def PriceTool(ticker: str) -> dict:
     """Get stock price, RSI, MACD and technical indicators for a ticker."""
     try:
-        # ① 优先读本地 CSV（notebooks 01-02 已下载的历史数据）
+        # 1) Prefer the local CSV (history downloaded by notebooks 01-02)
         df = _load_local_ohlcv(ticker, min_rows=30)
         source = "local_csv"
 
-        # ② 本地没有再尝试 yfinance
+        # 2) Fall back to yfinance if there is no local data
         if df is None:
             hist = _fetch_yfinance(ticker, period="6mo", min_rows=30)
             if hist is None or len(hist) < 30:
@@ -199,7 +199,7 @@ def PriceTool(ticker: str) -> dict:
         ema26 = close.ewm(span=26).mean()
         macd  = float((ema12 - ema26).iloc[-1])
 
-        # 取最后一个交易日的日期，标注在结果里让 LLM 知道数据截止时间
+        # Date of the last trading day, included so the LLM knows how fresh the data is
         last_date = str(df.index[-1])[:10]
 
         return {
@@ -251,27 +251,21 @@ def QuantTool(ticker: str) -> dict:
         last_date = None
         data_mode = None
 
-        # ① 优先读每日增量更新的缓存（daily_update.py 产出）
+        # 1) Prefer the daily incremental cache (produced by daily_update.py)
         daily_path = "data/daily_cache/today_features.csv"
-        print(f"[DEBUG] 检查daily_path是否存在: {os.path.exists(daily_path)}")
-        print(f"[DEBUG] daily_path绝对路径: {os.path.abspath(daily_path)}")
 
         if os.path.exists(daily_path):
             df_daily = pd.read_csv(daily_path, index_col=0)
-            print(f"[DEBUG] daily缓存文件共有 {len(df_daily)} 行，ticker列表: {sorted(df_daily['ticker'].unique())[:10]}...")
 
             row = df_daily[df_daily["ticker"] == ticker]
-            print(f"[DEBUG] 筛选 {ticker} 后找到 {len(row)} 行")
 
             if len(row) > 0:
                 X_input = row[X_TEST_CACHE.columns].tail(1)
                 last_date = "today (live)"
                 data_mode = "daily_cache"
-                print(f"[DEBUG] 成功使用daily_cache数据, X_input shape: {X_input.shape}")
 
-        # ② 没有今日缓存（或没找到这只ticker），退回原来的测试集兜底
+        # 2) No daily cache (or ticker not in it): fall back to the precomputed test set
         if X_input is None:
-            print(f"[DEBUG] 走兜底逻辑：precomputed_test_set")
             mask = META_CACHE["ticker"].values == ticker
             if mask.sum() == 0:
                 return {
@@ -309,7 +303,6 @@ def QuantTool(ticker: str) -> dict:
         }
 
     except Exception as e:
-        print(f"[DEBUG] QuantTool异常: {e}")
         return {"success": False, "error": str(e)}
 
 
@@ -321,7 +314,7 @@ def RAGTool(query: str, ticker: str = None) -> dict:
     try:
         emb = EMBEDDER.encode([query]).tolist()
 
-        # ① 按ticker检索的公司新闻（原有逻辑）
+        # 1) Company news retrieved by ticker
         company_results = COLLECTION.query(
             query_embeddings=emb,
             n_results=5,
@@ -342,7 +335,7 @@ def RAGTool(query: str, ticker: str = None) -> dict:
                 "source_type": "company_news"
             })
 
-        # ② 按行业检索的宏观新闻（新增，跟公司新闻数据源不重叠）
+        # 2) Sector/macro news retrieved by sector (separate source from company news)
         sector = SECTOR_MAP.get(ticker)
         if sector and MACRO_COLLECTION is not None:
             macro_results = MACRO_COLLECTION.query(
@@ -375,7 +368,7 @@ def SimilarCaseTool(ticker: str) -> dict:
     if SIMILAR_CASE_INDEX is None:
         return {"success": False, "error": "SimilarCaseTool index not available"}
     try:
-        # 复用跟QuantTool一样的"取当前特征"逻辑：优先今日缓存，没有则退回测试集
+        # Same 'current features' logic as QuantTool: daily cache first, else the test set
         X_input = None
         daily_path = "data/daily_cache/today_features.csv"
         if os.path.exists(daily_path):
@@ -391,14 +384,14 @@ def SimilarCaseTool(ticker: str) -> dict:
             row_indices = mask.nonzero()[0]
             X_input = X_TEST_CACHE.iloc[row_indices].tail(1)
 
-        # 在训练集里找20个最相近的历史样本
+        # Find the 20 nearest historical samples in the training set
         distances, indices = SIMILAR_CASE_INDEX.kneighbors(X_input.values, n_neighbors=20)
 
         similar_cases = SIMILAR_CASE_INFO.iloc[indices[0]].copy()
         similar_cases["distance"] = distances[0]
 
         up_rate = float(similar_cases["target"].mean())
-        # 挑几个具体案例作为可引用的证据
+        # Pick a few concrete cases as citable evidence
         examples = similar_cases.sort_values("distance").head(5)[["ticker", "date", "target"]].copy()
         examples["date"] = examples["date"].astype(str).str[:10]
         examples["outcome"] = examples["target"].map({1: "UP", 0: "DOWN"})
@@ -439,14 +432,14 @@ class MemoryStore:
         conn.commit()
         conn.close()
 
-    # ✅ FIX Bug3: format_for_prompt 真正读取历史记录
+    # format_for_prompt reads the stored history
     def format_for_prompt(self, ticker: str = None, limit: int = 5) -> str:
         rows = self.get_history(ticker=ticker, limit=limit)
         if not rows:
             return "No previous recommendations on record."
         lines = []
         for r in rows:
-            ts = r["timestamp"][:10]  # 只取日期部分 YYYY-MM-DD
+            ts = r["timestamp"][:10]  # date part only, YYYY-MM-DD
             lines.append(f"  - [{ts}] {r['ticker']} → {r['signal']}: {r['reasoning'][:120]}...")
         header = f"Past recommendations for {ticker}:" if ticker else "Recent recommendations:"
         return header + "\n" + "\n".join(lines)
@@ -571,17 +564,17 @@ llm_with_tools = llm.bind_tools(tools_list)
 
 # =========================
 # Agent Node
-# ✅ FIX Bug1: SystemMessage 每轮都拼入本地 messages，
-#              返回值里不含 SystemMessage，避免重复累积到 state
-# ✅ FIX Bug3: 第一轮把 memory history 也拼进去
+# The SystemMessage is prepended to the local message list on every turn
+# and is not returned in the state, so it never accumulates there.
+# On the first turn the memory history is included as well.
 # =========================
 def agent_node(state: AgentState):
     iterations = state.get("iterations", 0)
     ticker     = state.get("ticker", "")
 
-    # 构建本次 invoke 的消息列表（不存回 state，只用于这一次调用）
+    # Build the message list for this invoke only (not written back to state)
     if iterations == 0:
-        # 第一轮：system + memory history + 用户消息
+        # First turn: system + memory history + user message
         history_context = memory.format_for_prompt(ticker=ticker or None)
         system_with_memory = SYSTEM_PROMPT.rstrip() + f"\n\n{history_context}"
         invoke_messages = (
@@ -589,7 +582,7 @@ def agent_node(state: AgentState):
             + list(state["messages"])
         )
     else:
-        # 后续轮（工具返回后）：system + 完整对话历史（含工具结果）
+        # Later turns (after tool results): system + full conversation history
         invoke_messages = (
             [SystemMessage(content=SYSTEM_PROMPT)]
             + list(state["messages"])
@@ -615,7 +608,7 @@ Risk Factors:
 def should_continue(state: AgentState):
     last = state["messages"][-1]
 
-    if state["iterations"] >= 5:   # 给多一轮缓冲
+    if state["iterations"] >= 5:   # one extra round of headroom
         return "end"
 
     if hasattr(last, "tool_calls") and last.tool_calls:
@@ -624,7 +617,7 @@ def should_continue(state: AgentState):
     return "end"
 
 
-# ✅ FIX Bug1 保险层：确保最终输出一定含 Final Signal 格式
+# Safety net: make sure the final output always contains the Final Signal format
 SIGNAL_RE = re.compile(r"Final\s*Signal\s*:\s*(BUY|SELL|HOLD)", re.IGNORECASE)
 
 def ensure_final(state: AgentState):
@@ -632,7 +625,7 @@ def ensure_final(state: AgentState):
     if isinstance(last, AIMessage):
         content = last.content or ""
         if not SIGNAL_RE.search(content):
-            # 格式不对，追加一个兜底块
+            # Wrong format: append a fallback block
             last.content = content + (
                 "\n\nFinal Signal: HOLD\n"
                 "Confidence: LOW\n"

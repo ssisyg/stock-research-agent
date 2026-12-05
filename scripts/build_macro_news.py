@@ -1,5 +1,5 @@
 """
-一次性脚本：抓取行业/宏观新闻，存成CSV，供agent.py建MACRO_COLLECTION使用
+One-off script: fetch sector/macro news and save as CSV, used by agent.py to build MACRO_COLLECTION
 """
 import requests
 import pandas as pd
@@ -47,12 +47,12 @@ for sector, queries in SECTOR_QUERIES.items():
                     "date": a["publishedAt"][:10],
                     "source": a["source"]["name"]
                 })
-            print(f"{sector} / '{q}': {len(articles)}条")
+            print(f"{sector} / '{q}': {len(articles)} articles")
         except Exception as e:
-            print(f"{sector} / '{q}' 出错: {e}")
+            print(f"{sector} / '{q}' error: {e}")
         time.sleep(1)
 
 df_macro = pd.DataFrame(all_macro_news).drop_duplicates(subset=["headline"])
 os.makedirs("data/news", exist_ok=True)
 df_macro.to_csv("data/news/macro_sector_news.csv", index=False)
-print(f"\n总计: {len(df_macro)}条宏观/行业新闻")
+print(f"\nTotal: {len(df_macro)} macro/sector news articles")

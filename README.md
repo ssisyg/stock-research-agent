@@ -2,7 +2,7 @@
 
 An LLM-orchestrated stock research agent. A LangGraph ReAct loop
 coordinates tools for technical indicators, FinBERT news sentiment, an
-XGBoost/LightGBM predictor with SHAP explanations, ChromaDB semantic
+XGBoost/LightGBM model with SHAP explanations, ChromaDB semantic
 news search and historical similar-case lookup, behind a FastAPI + SSE
 backend, with a React dashboard that streams the agent's reasoning in
 real time.
@@ -65,6 +65,8 @@ for how the harness (tools/context/observability/eval) and the loop
 │   ├── models/               # best_model.pkl + SHAP importance
 │   ├── sentiment/            # Precomputed FinBERT scores -- SentimentTool reads this, not live inference
 │   └── rag/chroma_db/        # Pre-built vector index for RAGTool
+├── skill/
+│   └── stock-research-brief/  # Portable agent skill (SKILL.md + scripts), see below
 ├── docs/
 │   └── HARNESS_AND_LOOP_ENGINEERING.md
 ├── Dockerfile, docker-compose.yml, .dockerignore
@@ -232,6 +234,60 @@ counts as alert-worthy).
 
 No GitHub Secrets required -- all tests use placeholder credentials and
 mock the LLM.
+
+## Model performance
+
+The ML model predicts next-day direction (up/down) for 45 large-cap US
+stocks. Next-day direction is close to a coin flip, and the numbers
+say so:
+
+| Model | Test accuracy | Test AUC | CV accuracy (walk-forward) |
+|---|---|---|---|
+| XGBoost | 0.506 | 0.508 | 0.507 |
+| LightGBM | 0.500 | 0.502 | 0.511 |
+
+Backtest over the test period (0.1% one-way cost):
+
+| Strategy | Total return | Sharpe | Max drawdown |
+|---|---|---|---|
+| Model, all BUY signals | 54.3% | 1.55 | -15.8% |
+| Model, top-5 by probability | 101.7% | 2.29 | -12.5% |
+| Equal weight, all 45 stocks | 74.1% | 2.22 | -14.4% |
+
+The all-signals strategy trails the equal-weight benchmark; the top-5
+variant beats it over this single test window, which is too short to
+treat as evidence of an edge. So `QuantTool` is best read as an
+explainability component: the agent uses its SHAP output to say which
+features (momentum, volatility, sentiment lags) are pushing in which
+direction, and its probability as one weak input among several, not as
+a forecast. See `data/models/model_comparison.csv` and
+`data/backtest/backtest_results.csv`.
+
+## Agent skill: `stock-research-brief`
+
+`skill/stock-research-brief/` packages the agent's research workflow as
+a portable SKILL.md
+skill that runs inside Claude Code, Cursor, Codex CLI and other coding
+agents, with no backend, no precomputed data and no API keys. It keeps
+the parts that generalize and runs them on live data:
+
+| This repo | In the skill |
+|---|---|
+| PriceTool | `scripts/technicals.py`: live yfinance OHLCV -> RSI, MACD, SMA 20/50/200, Bollinger %B, volatility, drawdown |
+| SentimentTool | `scripts/news_sentiment.py`: FinBERT on headlines the agent just found (falls back to the agent's own judgment) |
+| RAGTool | the agent's own web search |
+| SimilarCaseTool | historical analogs in the ticker's own history, always compared with the base rate |
+| QuantTool | left out (see Model performance) |
+| `ensure_final` guardrail | a fixed report template and rules in SKILL.md |
+
+Install for Claude Code:
+
+```bash
+cp -r skill/stock-research-brief ~/.claude/skills/
+pip install yfinance pandas            # transformers torch optional, for FinBERT
+```
+
+Then ask your agent something like "analyze NVDA".
 
 ## Known limitations
 

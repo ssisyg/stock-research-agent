@@ -216,7 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-# 数据文件（可由notebook重新生成，不纳入版本控制）
+# Data files (regenerable from the notebooks, not version-controlled)
 data/raw/
 data/processed/
 data/features/

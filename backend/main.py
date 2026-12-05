@@ -38,13 +38,13 @@ app.add_middleware(
 
 # =========================
 # Redis
-# 单独一个 client，agent.py 完全不用改。
-# 连不上 Redis 时全部功能降级为"直接跑一遍"，不影响主流程。
+# A separate client, so agent.py needs no changes.
+# If Redis is unreachable, everything degrades to "just run the agent"; the main flow is unaffected.
 # =========================
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 redis_client = redis.from_url(REDIS_URL, decode_responses=True)
 
-ANALYZE_CACHE_TTL = int(os.getenv("ANALYZE_CACHE_TTL", "300"))  # 秒
+ANALYZE_CACHE_TTL = int(os.getenv("ANALYZE_CACHE_TTL", "300"))  # seconds
 
 
 def cache_key(ticker: str, query: str) -> str:
@@ -53,16 +53,16 @@ def cache_key(ticker: str, query: str) -> str:
 
 
 # =========================
-# Rate Limiting (基于 Redis 存储，多进程/多实例部署也能共享限流状态)
+# Rate limiting (backed by Redis so limits are shared across processes/instances)
 # =========================
 try:
     import redis as redis_sync
     redis_sync.from_url(REDIS_URL).ping()
     limiter_storage = REDIS_URL
-    print("限流器使用 Redis 存储")
+    print("Rate limiter using Redis storage")
 except Exception:
     limiter_storage = "memory://"
-    print("Redis 不可用，限流器降级为内存存储（仅限单进程本地测试，不支持多实例共享限流状态）")
+    print("Redis unavailable; rate limiter falls back to in-memory storage (single-process local testing only)")
 
 limiter = Limiter(key_func=get_remote_address, storage_uri=limiter_storage)
 
@@ -71,8 +71,8 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 # =========================
-# ✅ FIX: API KEY 从 .env 读取，不硬编码在源码里
-# 在 .env 里加一行: API_KEY=dev-local-key
+# API key is read from .env, not hard-coded in source
+# Add a line to .env: API_KEY=dev-local-key
 # =========================
 API_KEY = os.getenv("API_KEY", "dev-local-key")
 
@@ -91,7 +91,7 @@ class AnalyzeRequest(BaseModel):
 
 
 # =========================
-# Signal 解析
+# Signal parsing
 # =========================
 SIGNAL_RE = re.compile(r"Final\s*Signal\s*:\s*(BUY|SELL|HOLD)", re.IGNORECASE)
 
@@ -101,7 +101,7 @@ def parse_signal(text: str) -> str:
     match = SIGNAL_RE.search(text)
     if match:
         return match.group(1).upper()
-    # 宽松兜底
+    # Lenient fallback
     upper = text.upper()
     for word in ("BUY", "SELL", "HOLD"):
         if word in upper:
@@ -117,7 +117,7 @@ async def stream_agent(ticker: str, query: str) -> AsyncGenerator[str, None]:
     if not query:
         query = f"Analyze {ticker} and provide a detailed investment recommendation."
 
-    # ---------- 缓存命中：直接返回，不跑 ReAct 循环，不调用 LLM ----------
+    # ---------- Cache hit: return directly, skip the ReAct loop and the LLM ----------
     key = cache_key(ticker, query)
     try:
         cached = await redis_client.get(key)
@@ -173,14 +173,14 @@ async def stream_agent(ticker: str, query: str) -> AsyncGenerator[str, None]:
 
             # ---------- final_fix ----------
             elif node == "final_fix":
-                # ensure_final 可能修改了内容，重新读一次
+                # ensure_final may have changed the content; read it again
                 msg = data["messages"][-1]
                 if hasattr(msg, "content") and msg.content:
                     final_response = msg.content
 
             await asyncio.sleep(0.01)
 
-        # ---------- 解析信号 & 落库 ----------
+        # ---------- Parse the signal & persist ----------
         if final_response:
             signal = parse_signal(final_response)
             try:
@@ -193,7 +193,7 @@ async def stream_agent(ticker: str, query: str) -> AsyncGenerator[str, None]:
             except Exception as save_err:
                 print(f"[memory.save error] {save_err}")
 
-            # ---------- 写缓存，供短时间内的重复请求命中 ----------
+            # ---------- Write the cache for repeated requests shortly after ----------
             try:
                 await redis_client.set(
                     key,
