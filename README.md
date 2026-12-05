@@ -123,6 +123,10 @@ OPENAI_BASE_URL=https://api.openai.com/v1   # or your provider's endpoint
 # beyond local experimentation.
 API_KEY=choose-your-own-key
 
+# Optional -- only needed to re-run the data notebooks / daily_update.py
+NEWSAPI_KEY=your-newsapi-key
+TIINGO_API_KEY=your-tiingo-key
+
 # Optional -- enables LangSmith tracing (Thought -> Action -> Observation)
 LANGCHAIN_TRACING_V2=true
 LANGCHAIN_API_KEY=your-langsmith-key
