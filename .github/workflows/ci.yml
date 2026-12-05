@@ -41,7 +41,7 @@ jobs:
 
       # Installs from requirements-backend.txt + requirements-test.txt,
       # NOT the full requirements.txt at the repo root -- that one also
-      # installs the whole Jupyter/notebook stack (Week 1-9 pipeline),
+      # installs the whole Jupyter/notebook stack (notebooks 01-09 pipeline),
       # which backend/agent.py and the test suite never import. Keeping
       # CI on the lean file matches what Dockerfile installs, so a CI
       # pass here means the Docker build below is likely to work too.

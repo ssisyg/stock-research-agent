@@ -69,7 +69,7 @@ engineering is about what it can see; harness engineering is about
 the environment it runs in; loop engineering is about the cycle that
 decides when it runs at all. Each layer wraps the previous one. This
 project touches all four, but the harness and loop layers are the
-ones most internship-style agent projects skip — most stop at
+ones most tutorial-style agent projects skip — most stop at
 "the agent has tools and a prompt." Naming them explicitly is what
 separates "I called an LLM in a while loop" from "I designed the
 scaffolding and control policy around it," which is the actual

@@ -1,5 +1,5 @@
 """
-Week 12 Agent Evaluation Framework.
+Agent Evaluation Framework.
 
 Runs the compiled LangGraph agent (backend.agent.agent_app) end-to-end
 against a set of known tickers -- the same graph backend/main.py serves

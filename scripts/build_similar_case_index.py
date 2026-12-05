@@ -1,15 +1,15 @@
 """
-一次性脚本：基于Week7的训练集，建一个"历史相似案例"检索索引
+一次性脚本：基于notebook 07的训练集，建一个"历史相似案例"检索索引
 跑一次即可，产出的index文件会被backend/agent.py加载使用
 """
 import pandas as pd
 import joblib
 from sklearn.neighbors import NearestNeighbors
 
-# 读取Week7产出的训练集（已经是标准化后的特征）
+# 读取notebook 07产出的训练集（已经是标准化后的特征）
 X_train = pd.read_csv("data/ml/X_train.csv", index_col=0, parse_dates=True)
 y_train = pd.read_csv("data/ml/y_train.csv", index_col=0, parse_dates=True).iloc[:, 0]
-train_meta = pd.read_csv("data/ml/train_meta.csv", index_col=0, parse_dates=True)  # 如果Week7没存这个文件，见下方说明
+train_meta = pd.read_csv("data/ml/train_meta.csv", index_col=0, parse_dates=True)  # 如果notebook 07没存这个文件，见下方说明
 
 # 建 k-近邻索引（在标准化后的23维特征空间里找"距离最近"的历史样本）
 nn_index = NearestNeighbors(n_neighbors=20, metric="euclidean")

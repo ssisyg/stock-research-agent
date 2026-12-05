@@ -73,7 +73,7 @@ def update_price(ticker):
 # 第二步：技术指标增量计算（只取最后一行，但要用最近70天算窗口指标）
 # =========================
 def compute_today_features(df_price, ticker):
-    """跟Week3的add_features逻辑一致，但只需要最近的窗口数据，返回最后一行"""
+    """跟notebook 03的add_features逻辑一致，但只需要最近的窗口数据，返回最后一行"""
     df = df_price.tail(70).copy()  # 70天足够覆盖SMA_50这类最长窗口的指标
     close = df["Close"]
 
@@ -103,10 +103,10 @@ def compute_today_features(df_price, ticker):
 
 
 # =========================
-# 第三步：今日新闻抓取 + FinBERT情感（复用Week5/6逻辑，改成只抓今天）
+# 第三步：今日新闻抓取 + FinBERT情感（复用notebooks 05/06逻辑，改成只抓今天）
 # =========================
 def scrape_today_news(ticker):
-    """跟Week5的scrape_finviz_news逻辑一致，这里真正过滤出'今天'的新闻"""
+    """跟notebook 05的scrape_finviz_news逻辑一致，这里真正过滤出'今天'的新闻"""
     import requests
     from bs4 import BeautifulSoup
 

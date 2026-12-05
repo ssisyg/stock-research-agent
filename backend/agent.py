@@ -45,7 +45,7 @@ except FileNotFoundError:
     print("警告: similar_case_index 未找到，SimilarCaseTool 将不可用")
 
 
-# Week 8 QuantTool 用的预计算特征缓存（已经过 scaler，直接送模型）
+# notebook 08 QuantTool 用的预计算特征缓存（已经过 scaler，直接送模型）
 X_TEST_CACHE = pd.read_csv("data/ml/X_test.csv",   index_col=0, parse_dates=True)
 META_CACHE   = pd.read_csv("data/ml/test_meta.csv", index_col=0, parse_dates=True)
 print(f"X_TEST_CACHE: {X_TEST_CACHE.shape}, tickers: {META_CACHE['ticker'].nunique()}")
@@ -181,7 +181,7 @@ def _fetch_yfinance(ticker: str, period: str = "6mo",
 def PriceTool(ticker: str) -> dict:
     """Get stock price, RSI, MACD and technical indicators for a ticker."""
     try:
-        # ① 优先读本地 CSV（Week 1-2 已下载的历史数据）
+        # ① 优先读本地 CSV（notebooks 01-02 已下载的历史数据）
         df = _load_local_ohlcv(ticker, min_rows=30)
         source = "local_csv"
 

@@ -14,7 +14,7 @@
 #                         *generate* data/models/shap/shap_importance.csv.
 #                         agent.py only reads that CSV with pandas.
 #   - matplotlib/seaborn -> only used for notebook plots.
-#   - beautifulsoup4, requests -> only used for Week 5 news scraping.
+#   - beautifulsoup4, requests -> only used for notebook 05 news scraping.
 #   - vaderSentiment  -> only used in 06_sentiment_analysis.ipynb as a
 #                         secondary/comparison sentiment method; the
 #                         agent reads the precomputed FinBERT scores

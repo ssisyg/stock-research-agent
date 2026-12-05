@@ -1,14 +1,17 @@
-# AI Investment Agent
+# Stock Research Agent
 
-Production-style LLM-orchestrated investment research agent. A LangGraph
-ReAct loop coordinates four tools (technical indicators, FinBERT
-sentiment, an XGBoost/LightGBM predictor with SHAP explanations, and a
-ChromaDB semantic news search) behind a FastAPI + SSE backend, with a
-React dashboard streaming the agent's reasoning in real time.
+An LLM-orchestrated stock research agent. A LangGraph ReAct loop
+coordinates tools for technical indicators, FinBERT news sentiment, an
+XGBoost/LightGBM predictor with SHAP explanations, ChromaDB semantic
+news search and historical similar-case lookup, behind a FastAPI + SSE
+backend, with a React dashboard that streams the agent's reasoning in
+real time.
 
-Built as a 12-week AI/ML engineering internship project. See
-[`AI_Investment_Agent_Project_Statement_Final.docx`](./AI_Investment_Agent_Project_Statement_Final.docx)
-for the full week-by-week plan.
+The repo covers the full path from data to product: an offline
+pipeline (notebooks 01-10) that collects prices and news, engineers
+features, scores sentiment, trains and backtests the models, and the
+online agent that uses those artifacts, plus tests, evaluation and
+CI/CD.
 
 ## Architecture
 
@@ -40,20 +43,20 @@ flowchart LR
 
 The LangGraph state machine itself: `agent → (tools → agent)* → final_fix`,
 capped at 5 iterations, with LangSmith tracing every transition. See
-[`docs/HARNESS_AND_LOOP_ENGINEERING.md`](./docs/HARNESS_AND_LOOP_ENGINEERING.md)
+[`docs/HARNESS%20AND%20LOOP%20ENGINEERING.md`](./docs/HARNESS%20AND%20LOOP%20ENGINEERING.md)
 for how the harness (tools/context/observability/eval) and the loop
 (inner ReAct loop vs. the outer `watch_loop.py` scheduler) fit together.
 
 ## Project structure
 
 ```
-├── 01_data_collection.ipynb ... 10_agent_orchestration.ipynb   # Week 1-10 pipeline (run once, in order)
+├── 01_data_collection.ipynb ... 10_agent_orchestration.ipynb   # offline pipeline (run once, in order)
 ├── backend/
 │   ├── agent.py            # Tools + LangGraph ReAct agent + MemoryStore
 │   └── main.py             # FastAPI app, SSE streaming, auth, endpoints
 ├── frontend/                # React + Vite dashboard
 ├── scripts/
-│   ├── evaluate_agent.py   # Agent Evaluation Framework (Week 12)
+│   ├── evaluate_agent.py   # Agent Evaluation Framework 
 │   └── watch_loop.py       # Autonomous watchlist scanner (Loop Engineering)
 ├── tests/                   # pytest suite (tools, memory, agent logic, API)
 ├── data/
@@ -77,7 +80,7 @@ for how the harness (tools/context/observability/eval) and the loop
 
 ```bash
 git clone <this-repo-url>
-cd innovation-ai-internship
+cd stock-research-agent
 python3 -m venv venv
 source venv/bin/activate      # Windows: venv\Scripts\activate
 ```
@@ -111,7 +114,7 @@ OPENAI_API_KEY=your-key-here
 OPENAI_BASE_URL=https://api.openai.com/v1   # or your provider's endpoint
 
 # Required for /analyze, /history, /performance auth (x-api-key header)
-# Defaults to "innovation-ai-2024" if unset -- override this for anything
+# Defaults to "dev-local-key" if unset -- override this for anything
 # beyond local experimentation.
 API_KEY=choose-your-own-key
 
@@ -217,7 +220,7 @@ python scripts/watch_loop.py --once
 
 Meant to be triggered by cron / Windows Task Scheduler on a cadence,
 not run as a standing process. See
-[`docs/HARNESS_AND_LOOP_ENGINEERING.md`](./docs/HARNESS_AND_LOOP_ENGINEERING.md)
+[`docs/HARNESS%20AND%20LOOP%20ENGINEERING.md`](./docs/HARNESS%20AND%20LOOP%20ENGINEERING.md)
 for the design rationale (budget caps, no-progress detection, what
 counts as alert-worthy).
 

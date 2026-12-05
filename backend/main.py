@@ -72,9 +72,9 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # =========================
 # ✅ FIX: API KEY 从 .env 读取，不硬编码在源码里
-# 在 .env 里加一行: API_KEY=innovation-ai-2024
+# 在 .env 里加一行: API_KEY=dev-local-key
 # =========================
-API_KEY = os.getenv("API_KEY", "innovation-ai-2024")
+API_KEY = os.getenv("API_KEY", "dev-local-key")
 
 def verify_api_key(x_api_key: str = Header(default=None)):
     if x_api_key != API_KEY:

@@ -29,7 +29,7 @@ const T = {
 
 const QUICK_TICKERS = ["NVDA", "AAPL", "TSLA", "MSFT", "GOOGL", "AMD"];
 const API_BASE = "http://127.0.0.1:8000";
-const API_KEY  = "innovation-ai-2024";
+const API_KEY  = "dev-local-key";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 function parseRecommendation(text) {
@@ -666,7 +666,7 @@ export default function App() {
             fontSize:11, letterSpacing:3, color:T.flow, fontWeight:600,
             fontFamily:"'JetBrains Mono',monospace",
           }}>
-            INNOVATION AI
+            STOCK RESEARCH AGENT
           </span>
           <span style={{display:"flex", alignItems:"center", gap:5, fontSize:10, color:T.textMuted, fontFamily:"'JetBrains Mono',monospace"}}>
             <span style={{width:5,height:5,borderRadius:"50%",background:"#10b981",animation:"dotLive 1.6s ease-in-out infinite"}}/>
