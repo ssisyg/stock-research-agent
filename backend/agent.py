@@ -4,7 +4,6 @@ import json
 import sqlite3
 import time
 import joblib
-import operator
 
 import pandas as pd
 import numpy as np
@@ -21,6 +20,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, BaseMessage
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, END
+from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
 import chromadb
@@ -177,58 +177,119 @@ def _fetch_yfinance(ticker: str, period: str = "6mo",
     return None
 
 
+def normalize_ticker(ticker: str | None) -> str | None:
+    """Upper-case and trim a ticker symbol ("nvda " -> "NVDA")."""
+    return ticker.strip().upper() if isinstance(ticker, str) and ticker.strip() else None
+
+
+# Local CSVs older than this many calendar days are treated as stale
+LOCAL_MAX_AGE_DAYS = 4
+
+
+def _days_old(df: pd.DataFrame) -> int:
+    last = pd.Timestamp(df.index[-1]).tz_localize(None).normalize()
+    return int((pd.Timestamp.now().normalize() - last).days)
+
+
+def _pct(a: float, b: float) -> float | None:
+    return round((a / b - 1) * 100, 2) if b else None
+
+
 @tool
 def PriceTool(ticker: str) -> dict:
-    """Get stock price, RSI, MACD and technical indicators for a ticker."""
+    """Get current price, returns, trend (SMA 20/50/200), RSI, MACD, Bollinger %B, volatility and 52-week range for a ticker."""
     try:
-        # 1) Prefer the local CSV (history downloaded by notebooks 01-02)
-        df = _load_local_ohlcv(ticker, min_rows=30)
-        source = "local_csv"
-
-        # 2) Fall back to yfinance if there is no local data
+        ticker = normalize_ticker(ticker)
+        # 1) Use the local CSV only if it is fresh, otherwise fetch live data.
+        #    A stale local file is kept as a last resort and flagged as such.
+        local = _load_local_ohlcv(ticker, min_rows=30)
+        df, source = None, None
+        if local is not None and _days_old(local) <= LOCAL_MAX_AGE_DAYS:
+            df, source = local, "local_csv"
+        else:
+            live = _fetch_yfinance(ticker, period="1y", min_rows=30)
+            if live is not None and len(live) >= 30:
+                df, source = live, "yfinance"
+            elif local is not None:
+                df, source = local, "local_csv"
         if df is None:
-            hist = _fetch_yfinance(ticker, period="6mo", min_rows=30)
-            if hist is None or len(hist) < 30:
-                return {"success": False, "error": "Price data unavailable (local & yfinance both failed)"}
-            df = hist
-            source = "yfinance"
+            return {"success": False, "error": "Price data unavailable (local & yfinance both failed)"}
 
         close = df["Close"]
+        last  = float(close.iloc[-1])
         rsi   = float(ta.momentum.rsi(close, window=14).iloc[-1])
         ema12 = close.ewm(span=12).mean()
         ema26 = close.ewm(span=26).mean()
-        macd  = float((ema12 - ema26).iloc[-1])
+        macd_line = ema12 - ema26
+        macd  = float(macd_line.iloc[-1])
+        macd_hist = float((macd_line - macd_line.ewm(span=9).mean()).iloc[-1])
 
-        # Date of the last trading day, included so the LLM knows how fresh the data is
-        last_date = str(df.index[-1])[:10]
+        sma = {w: float(close.rolling(w).mean().iloc[-1]) for w in (20, 50, 200) if len(close) >= w}
+        bb_std = float(close.rolling(20).std().iloc[-1])
+        pct_b = (last - (sma[20] - 2 * bb_std)) / (4 * bb_std) if 20 in sma and bb_std else None
+        vol20 = float(close.pct_change().rolling(20).std().iloc[-1] * np.sqrt(252) * 100)
+        window = close.tail(252)
 
+        def ret(days):
+            return _pct(last, float(close.iloc[-days - 1])) if len(close) > days else None
+
+        days_old = _days_old(df)
         return {
             "success": True,
             "data": {
                 "ticker": ticker,
-                "current_price": round(float(close.iloc[-1]), 2),
+                "current_price": round(last, 2),
                 "rsi": round(rsi, 2),
                 "macd": round(macd, 4),
+                "macd_histogram": round(macd_hist, 4),
                 "rsi_signal": ("OVERBOUGHT" if rsi > 70
                                else "OVERSOLD" if rsi < 30
                                else "NEUTRAL"),
+                "returns_pct": {"1d": ret(1), "5d": ret(5), "20d": ret(20), "60d": ret(60)},
+                "vs_sma_pct": {f"sma{w}": _pct(last, v) for w, v in sma.items()},
+                "bollinger_pct_b": round(pct_b, 2) if pct_b is not None else None,
+                "volatility_20d_annualized_pct": round(vol20, 1),
+                "from_52w_high_pct": _pct(last, float(window.max())),
+                "from_52w_low_pct": _pct(last, float(window.min())),
                 "data_source": source,
-                "data_as_of": last_date,
+                # Date of the last trading day, so the LLM knows how fresh the data is
+                "data_as_of": str(df.index[-1])[:10],
+                "is_stale": days_old > LOCAL_MAX_AGE_DAYS,
             }
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
+def _parse_news_dates(dates: pd.Series) -> pd.Series:
+    """Parse mixed news date formats ("Jun-16-26", "2026-06-16", "Today")."""
+    parsed = pd.to_datetime(dates.where(dates != "Today"), errors="coerce", format="mixed")
+    # "Today" rows were scraped on the most recent collection day
+    return parsed.fillna(parsed.max()) if parsed.notna().any() else parsed
+
+
+SENTIMENT_DF["date_parsed"] = _parse_news_dates(SENTIMENT_DF["date"].astype(str))
+
+# Only news this close to the ticker's latest article counts toward its sentiment
+SENTIMENT_WINDOW_DAYS = 14
+
+
 @tool
 def SentimentTool(ticker: str) -> dict:
-    """Get news sentiment analysis for a stock ticker."""
+    """Get recent news sentiment (FinBERT scores over the latest two weeks of news) for a stock ticker."""
     try:
+        ticker = normalize_ticker(ticker)
         df_t = SENTIMENT_DF[SENTIMENT_DF["ticker"] == ticker]
         if len(df_t) == 0:
             return {"success": False, "error": "No sentiment data"}
 
+        latest = df_t["date_parsed"].max()
+        if pd.notna(latest):
+            cutoff = latest - pd.Timedelta(days=SENTIMENT_WINDOW_DAYS)
+            df_t = df_t[df_t["date_parsed"] >= cutoff].sort_values("date_parsed", ascending=False)
+
         mean_score = float(df_t["sentiment_numeric"].mean())
+        counts = df_t["sentiment_label"].value_counts().to_dict()
 
         return {
             "success": True,
@@ -236,17 +297,60 @@ def SentimentTool(ticker: str) -> dict:
                 "ticker": ticker,
                 "avg_sentiment": round(mean_score, 3),
                 "signal": "BULLISH" if mean_score > 0.1 else "BEARISH" if mean_score < -0.1 else "NEUTRAL",
-                "sample_headlines": df_t["headline"].head(3).tolist()
+                "n_articles": int(len(df_t)),
+                "label_counts": {k: int(v) for k, v in counts.items()},
+                "window_days": SENTIMENT_WINDOW_DAYS,
+                "latest_news_date": str(latest)[:10] if pd.notna(latest) else None,
+                "sample_headlines": df_t["headline"].head(3).tolist(),
             }
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
+def _load_test_accuracy() -> float | None:
+    try:
+        df = pd.read_csv("data/models/model_comparison.csv")
+        df.columns = [c.lower() for c in df.columns]
+        return round(float(df.loc[df["model"] == BEST_NAME, "test_accuracy"].iloc[0]), 3)
+    except Exception:
+        return None
+
+
+MODEL_TEST_ACCURACY = _load_test_accuracy()
+
+
+def _prediction_drivers(X_input: pd.DataFrame, k: int = 5) -> list[dict]:
+    """
+    Per-prediction SHAP values via the tree model's native TreeSHAP
+    (XGBoost pred_contribs / LightGBM pred_contrib), top-k by magnitude.
+    Positive contribution pushes toward UP, negative toward DOWN.
+    """
+    try:
+        if hasattr(BEST_MODEL, "get_booster"):  # XGBoost sklearn API
+            import xgboost as xgb
+            contribs = BEST_MODEL.get_booster().predict(xgb.DMatrix(X_input), pred_contribs=True)[0]
+        else:  # LightGBM sklearn API
+            contribs = BEST_MODEL.predict(X_input, pred_contrib=True)[0]
+    except Exception:
+        return []
+    values = contribs[: X_input.shape[1]]  # last column is the bias term
+    order = np.argsort(-np.abs(values))[:k]
+    return [
+        {
+            "feature": X_input.columns[i],
+            "shap_value": round(float(values[i]), 4),
+            "direction": "UP" if values[i] > 0 else "DOWN",
+        }
+        for i in order
+    ]
+
+
 @tool
 def QuantTool(ticker: str) -> dict:
-    """Run ML model prediction for next-day stock movement using pre-computed or live-updated features."""
+    """Run the ML model's next-day direction prediction (weak signal, ~50% test accuracy) with per-prediction SHAP drivers."""
     try:
+        ticker = normalize_ticker(ticker)
         X_input = None
         last_date = None
         data_mode = None
@@ -282,8 +386,6 @@ def QuantTool(ticker: str) -> dict:
         pred = int(BEST_MODEL.predict(X_input)[0])
         prob = float(BEST_MODEL.predict_proba(X_input)[0][1])
 
-        top_shap = SHAP_IMP.head(5)[["feature", "mean_abs_shap"]].to_dict("records")
-
         return {
             "success": True,
             "data": {
@@ -291,12 +393,12 @@ def QuantTool(ticker: str) -> dict:
                 "model": BEST_NAME,
                 "prediction": "UP" if pred == 1 else "DOWN",
                 "up_probability": round(prob, 3),
-                "confidence_interval": [
-                    round(max(0.0, prob - 0.1), 3),
-                    round(min(1.0, prob + 0.1), 3),
-                ],
                 "signal": "BUY" if prob > 0.55 else "SELL" if prob < 0.45 else "HOLD",
-                "top_shap_features": top_shap,
+                # SHAP values for THIS prediction (log-odds contributions)
+                "prediction_drivers": _prediction_drivers(X_input, k=5),
+                # Model-wide SHAP importance, the same for every ticker
+                "global_feature_importance": SHAP_IMP.head(5)[["feature", "mean_abs_shap"]].to_dict("records"),
+                "model_test_accuracy": MODEL_TEST_ACCURACY,
                 "data_as_of": last_date,
                 "data_mode": data_mode,
             }
@@ -308,10 +410,16 @@ def QuantTool(ticker: str) -> dict:
 
 
 
+def _relevance(dist: float) -> float:
+    """Map a Chroma L2 distance to a 0-1 relevance score (higher is closer)."""
+    return round(1.0 / (1.0 + float(dist)), 3)
+
+
 @tool
 def RAGTool(query: str, ticker: str = None) -> dict:
     """Retrieve relevant financial news (company-specific) and sector/macro context using semantic search."""
     try:
+        ticker = normalize_ticker(ticker)
         emb = EMBEDDER.encode([query]).tolist()
 
         # 1) Company news retrieved by ticker
@@ -331,7 +439,7 @@ def RAGTool(query: str, ticker: str = None) -> dict:
                 "headline": doc,
                 "ticker": meta["ticker"],
                 "sentiment": meta["sentiment"],
-                "relevance": round(1 - dist, 3),
+                "relevance": _relevance(dist),
                 "source_type": "company_news"
             })
 
@@ -352,7 +460,7 @@ def RAGTool(query: str, ticker: str = None) -> dict:
                     "headline": doc,
                     "sector": meta["sector"],
                     "source": meta.get("source", ""),
-                    "relevance": round(1 - dist, 3),
+                    "relevance": _relevance(dist),
                     "source_type": "sector_macro"
                 })
 
@@ -368,6 +476,7 @@ def SimilarCaseTool(ticker: str) -> dict:
     if SIMILAR_CASE_INDEX is None:
         return {"success": False, "error": "SimilarCaseTool index not available"}
     try:
+        ticker = normalize_ticker(ticker)
         # Same 'current features' logic as QuantTool: daily cache first, else the test set
         X_input = None
         daily_path = "data/daily_cache/today_features.csv"
@@ -489,9 +598,9 @@ SYSTEM_PROMPT = """
 You are an AI investment research assistant.
 
 TOOLS AVAILABLE:
-- PriceTool    → current price, RSI, MACD, technical indicators
-- SentimentTool → news sentiment scores (FinBERT)
-- QuantTool    → ML model next-day prediction + SHAP explanation
+- PriceTool    → current price, returns, trend vs SMA 20/50/200, RSI, MACD, Bollinger %B, volatility, 52-week range
+- SentimentTool → FinBERT sentiment over the latest ~2 weeks of news
+- QuantTool    → ML model next-day direction + per-prediction SHAP drivers (weak signal, see below)
 - RAGTool      → semantic search over financial news (conditional, see below)
 - SimilarCaseTool → finds historically similar market situations (by feature similarity) and their actual next-day outcome (conditional, see below)
 
@@ -523,6 +632,14 @@ SIMILARCASETOOL RULE:
   evidence; if they diverge meaningfully, flag this as a reason for
   lower confidence.
 
+DATA QUALITY RULES:
+- QuantTool's model has ~50% test accuracy (`model_test_accuracy`). Treat its
+  probability as a weak input, never as the main reason for BUY or SELL. Use
+  `prediction_drivers` to explain which features push the model up or down.
+- If PriceTool returns `is_stale: true`, say the price data is out of date
+  and lower your confidence.
+- Mention the `data_as_of` / `latest_news_date` dates you relied on.
+
 CRITICAL OUTPUT FORMAT (MANDATORY — NO EXCEPTIONS):
 Your final answer MUST start with exactly one of these lines, with NOTHING before it:
 
@@ -553,7 +670,8 @@ Rules:
 # State
 # =========================
 class AgentState(TypedDict):
-    messages: Annotated[Sequence[BaseMessage], operator.add]
+    # add_messages appends new messages and replaces ones with a matching id
+    messages: Annotated[Sequence[BaseMessage], add_messages]
     ticker: str
     iterations: int
 
@@ -605,36 +723,63 @@ Risk Factors:
     }
 
 
+# Agent turns allowed before the agent must answer. The full workflow is up to
+# 5 tool rounds (Price, Sentiment, Quant, RAG, SimilarCase) plus the final answer.
+MAX_ITERATIONS = 8
+
+
 def should_continue(state: AgentState):
     last = state["messages"][-1]
+    has_tool_calls = bool(getattr(last, "tool_calls", None))
 
-    if state["iterations"] >= 5:   # one extra round of headroom
-        return "end"
-
-    if hasattr(last, "tool_calls") and last.tool_calls:
+    if has_tool_calls and state["iterations"] >= MAX_ITERATIONS:
+        return "force_final"
+    if has_tool_calls:
         return "tools"
-
     return "end"
+
+
+FORCE_FINAL_PROMPT = (
+    "Tool budget reached. Do not call any more tools. Give your final answer now, "
+    "in the required format, using only the tool results above."
+)
+
+
+def force_final(state: AgentState):
+    """Budget hit with tool calls still pending: ask the LLM (without tools) for the final answer."""
+    # Drop the trailing tool-call request: it has no tool results, which the API would reject
+    history = list(state["messages"])[:-1]
+    try:
+        response = llm.invoke(
+            [SystemMessage(content=SYSTEM_PROMPT)] + history + [HumanMessage(content=FORCE_FINAL_PROMPT)]
+        )
+    except Exception as e:
+        response = AIMessage(content=f"Final Signal: HOLD\nConfidence: LOW\nReasoning:\n- LLM call failed: {e}\n"
+                                     "Risk Factors:\n- API error, treat output with caution\n")
+    return {"messages": [response]}
 
 
 # Safety net: make sure the final output always contains the Final Signal format
 SIGNAL_RE = re.compile(r"Final\s*Signal\s*:\s*(BUY|SELL|HOLD)", re.IGNORECASE)
 
+FORMAT_FALLBACK = (
+    "\n\nFinal Signal: HOLD\n"
+    "Confidence: LOW\n"
+    "Reasoning:\n"
+    "- Model output did not follow required format\n"
+    "Risk Factors:\n"
+    "- Format fallback triggered; verify data manually\n"
+)
+
+
 def ensure_final(state: AgentState):
+    """Return a replacement for the last message (same id) only when it lacks a Final Signal."""
     last = state["messages"][-1]
     if isinstance(last, AIMessage):
         content = last.content or ""
         if not SIGNAL_RE.search(content):
-            # Wrong format: append a fallback block
-            last.content = content + (
-                "\n\nFinal Signal: HOLD\n"
-                "Confidence: LOW\n"
-                "Reasoning:\n"
-                "- Model output did not follow required format\n"
-                "Risk Factors:\n"
-                "- Format fallback triggered; verify data manually\n"
-            )
-    return state
+            return {"messages": [AIMessage(content=content + FORMAT_FALLBACK, id=last.id)]}
+    return {}
 
 
 # =========================
@@ -646,6 +791,7 @@ graph = StateGraph(AgentState)
 
 graph.add_node("agent", agent_node)
 graph.add_node("tools", tool_node)
+graph.add_node("force_final", force_final)
 graph.add_node("final_fix", ensure_final)
 
 graph.set_entry_point("agent")
@@ -653,10 +799,11 @@ graph.set_entry_point("agent")
 graph.add_conditional_edges(
     "agent",
     should_continue,
-    {"tools": "tools", "end": "final_fix"}
+    {"tools": "tools", "force_final": "force_final", "end": "final_fix"}
 )
 
 graph.add_edge("tools", "agent")
+graph.add_edge("force_final", "final_fix")
 graph.add_edge("final_fix", END)
 
 agent_app = graph.compile()

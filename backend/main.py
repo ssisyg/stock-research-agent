@@ -2,13 +2,12 @@ import os
 import json
 import re
 import hashlib
-import asyncio
 from typing import AsyncGenerator
 
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -22,7 +21,7 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 
-app = FastAPI(title="AI Investment Agent API", version="1.0")
+app = FastAPI(title="Stock Research Agent API", version="1.1")
 
 
 # =========================
@@ -85,9 +84,20 @@ def verify_api_key(x_api_key: str = Header(default=None)):
 # =========================
 # Request Models
 # =========================
+TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+
+
 class AnalyzeRequest(BaseModel):
     ticker: str
-    query: str = None
+    query: str | None = None
+
+    @field_validator("ticker")
+    @classmethod
+    def normalize_ticker(cls, v: str) -> str:
+        v = v.strip().upper()
+        if not TICKER_RE.match(v):
+            raise ValueError("ticker must look like a stock symbol, e.g. NVDA or BRK.B")
+        return v
 
 
 # =========================
@@ -142,9 +152,10 @@ async def stream_agent(ticker: str, query: str) -> AsyncGenerator[str, None]:
     collected_tool_data = []
 
     try:
-        for step in agent_app.stream(state):
+        # astream keeps the event loop free while the LLM and tools run
+        async for step in agent_app.astream(state):
             node = list(step.keys())[0]
-            data = step[node]
+            data = step[node] or {}
 
             # ---------- agent ----------
             if node == "agent":
@@ -171,14 +182,16 @@ async def stream_agent(ticker: str, query: str) -> AsyncGenerator[str, None]:
 
                     yield f"data: {json.dumps({'type': 'tool_result', 'tool': tool_name, 'result': result})}\n\n"
 
-            # ---------- final_fix ----------
-            elif node == "final_fix":
-                # ensure_final may have changed the content; read it again
-                msg = data["messages"][-1]
-                if hasattr(msg, "content") and msg.content:
-                    final_response = msg.content
+            # ---------- force_final / final_fix ----------
+            elif node in ("force_final", "final_fix"):
+                # force_final writes the answer after the tool budget ran out;
+                # final_fix only returns a message when it had to repair the format
+                msgs = data.get("messages") or []
+                if msgs and getattr(msgs[-1], "content", None):
+                    final_response = msgs[-1].content
+                    if node == "force_final":
+                        yield f"data: {json.dumps({'type': 'final', 'content': final_response})}\n\n"
 
-            await asyncio.sleep(0.01)
 
         # ---------- Parse the signal & persist ----------
         if final_response:
@@ -214,7 +227,7 @@ async def stream_agent(ticker: str, query: str) -> AsyncGenerator[str, None]:
 # =========================
 @app.get("/")
 def root():
-    return {"status": "ok", "service": "AI Investment Agent"}
+    return {"status": "ok", "service": "Stock Research Agent"}
 
 
 @app.get("/health")

@@ -3,7 +3,7 @@ Tests for backend/main.py: the signal-parsing helper, API-key auth,
 and the SSE-streaming /analyze endpoint.
 
 The /analyze test never calls the real LangGraph agent or OpenAI --
-it monkeypatches `agent_app.stream` with a small fake generator that
+it monkeypatches `agent_app.astream` with a small fake generator that
 mimics the shape LangGraph produces, and `memory.save` so we can
 assert on what would have been persisted.
 """
@@ -32,6 +32,14 @@ class TestParseSignal:
     def test_empty_or_missing_text_is_unknown(self):
         assert parse_signal("") == "UNKNOWN"
         assert parse_signal(None) == "UNKNOWN"
+
+
+def as_async(gen_fn):
+    """Wrap a sync generator fake so it can stand in for agent_app.astream."""
+    async def wrapper(state):
+        for item in gen_fn(state):
+            yield item
+    return wrapper
 
 
 class TestPublicEndpoints:
@@ -117,7 +125,7 @@ class TestAnalyzeStream:
             saved["signal"] = signal
             saved["tool_data"] = tool_data
 
-        monkeypatch.setattr("backend.main.agent_app.stream", fake_stream)
+        monkeypatch.setattr("backend.main.agent_app.astream", as_async(fake_stream))
         monkeypatch.setattr("backend.main.memory.save", fake_save)
 
         with client.stream(
@@ -154,7 +162,7 @@ class TestAnalyzeStream:
                 }
             }
 
-        monkeypatch.setattr("backend.main.agent_app.stream", fake_stream)
+        monkeypatch.setattr("backend.main.agent_app.astream", as_async(fake_stream))
         monkeypatch.setattr("backend.main.memory.save", lambda **kwargs: None)
 
         with client.stream(
@@ -172,7 +180,7 @@ class TestAnalyzeStream:
             raise RuntimeError("graph exploded")
             yield  # pragma: no cover - unreachable, keeps this a generator
 
-        monkeypatch.setattr("backend.main.agent_app.stream", broken_stream)
+        monkeypatch.setattr("backend.main.agent_app.astream", as_async(broken_stream))
 
         with client.stream(
             "POST",
@@ -197,7 +205,7 @@ class TestAnalyzeCache:
     from cache without invoking the LangGraph agent a second time.
 
     Redis itself is faked (not a real connection) so this test doesn't
-    depend on infra being up -- same reasoning as mocking agent_app.stream
+    depend on infra being up -- same reasoning as mocking agent_app.astream
     elsewhere in this file. See backend/main.py's try/except around every
     redis_client call: cache misses/errors always fall through to a real
     run, so this also implicitly documents that fallback contract.
@@ -224,7 +232,7 @@ class TestAnalyzeCache:
         async def fake_set(key, value, ex=None):
             store[key] = value
 
-        monkeypatch.setattr("backend.main.agent_app.stream", fake_stream)
+        monkeypatch.setattr("backend.main.agent_app.astream", as_async(fake_stream))
         monkeypatch.setattr("backend.main.memory.save", lambda **kwargs: None)
         monkeypatch.setattr("backend.main.redis_client.get", fake_get)
         monkeypatch.setattr("backend.main.redis_client.set", fake_set)
@@ -272,7 +280,7 @@ class TestAnalyzeCache:
         async def fake_set(key, value, ex=None):
             store[key] = value
 
-        monkeypatch.setattr("backend.main.agent_app.stream", fake_stream)
+        monkeypatch.setattr("backend.main.agent_app.astream", as_async(fake_stream))
         monkeypatch.setattr("backend.main.memory.save", lambda **kwargs: None)
         monkeypatch.setattr("backend.main.redis_client.get", fake_get)
         monkeypatch.setattr("backend.main.redis_client.set", fake_set)
@@ -284,3 +292,27 @@ class TestAnalyzeCache:
             list(resp.iter_lines())
 
         assert call_count["n"] == 2  # different cache keys -> agent runs both times
+
+
+class TestTickerValidation:
+    def test_lowercase_ticker_is_normalized(self, monkeypatch):
+        captured = {}
+
+        def fake_stream(state):
+            captured["ticker"] = state["ticker"]
+            yield {"agent": {"messages": [AIMessage(content="Final Signal: HOLD\nConfidence: LOW\n")]}}
+
+        monkeypatch.setattr("backend.main.agent_app.astream", as_async(fake_stream))
+        monkeypatch.setattr("backend.main.memory.save", lambda **kwargs: None)
+
+        with client.stream("POST", "/analyze", json={"ticker": " nvda ", "query": "normalize"},
+                           headers={"x-api-key": VALID_API_KEY}) as resp:
+            list(resp.iter_lines())
+
+        assert captured["ticker"] == "NVDA"
+
+    def test_invalid_ticker_is_rejected(self):
+        resp = client.post("/analyze", json={"ticker": "not a ticker!"},
+                           headers={"x-api-key": VALID_API_KEY})
+
+        assert resp.status_code == 422

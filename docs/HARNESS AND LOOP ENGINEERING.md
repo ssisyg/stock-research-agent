@@ -34,7 +34,7 @@ the prompt or the model.
 ## Loop Engineering
 
 The LangGraph `StateGraph` (`agent_node` → `should_continue` →
-`tools` → back to `agent_node`, capped at 5 iterations) is the
+`tools` → back to `agent_node`, budget of 8 turns, then `force_final`) is the
 **inner** loop: it drives one ticker analysis to completion within a
 single request.
 

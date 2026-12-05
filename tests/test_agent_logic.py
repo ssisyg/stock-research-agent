@@ -9,7 +9,9 @@ so these tests are fast, deterministic, and never call OpenAI.
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from backend.agent import should_continue, ensure_final, agent_node, SIGNAL_RE
+from backend.agent import (
+    should_continue, ensure_final, agent_node, force_final, SIGNAL_RE, MAX_ITERATIONS,
+)
 
 
 def make_state(messages, iterations=0, ticker="AAPL"):
@@ -32,26 +34,58 @@ class TestShouldContinue:
 
         assert should_continue(state) == "end"
 
-    def test_stops_at_max_iterations_even_with_pending_tool_calls(self):
+    def test_full_workflow_fits_in_the_budget(self):
+        # Price, Sentiment, Quant, RAG, SimilarCase called one per turn = 5 tool rounds
+        msg = AIMessage(
+            content="",
+            tool_calls=[{"name": "SimilarCaseTool", "args": {}, "id": "5"}],
+        )
+        state = make_state([msg], iterations=5)
+
+        assert should_continue(state) == "tools"
+
+    def test_forces_final_answer_at_budget_with_pending_tool_calls(self):
         msg = AIMessage(
             content="",
             tool_calls=[{"name": "PriceTool", "args": {}, "id": "1"}],
         )
-        state = make_state([msg], iterations=5)
+        state = make_state([msg], iterations=MAX_ITERATIONS)
 
-        assert should_continue(state) == "end"
+        assert should_continue(state) == "force_final"
+
+
+class TestForceFinal:
+    def test_asks_llm_without_tools_and_drops_dangling_tool_call(self, monkeypatch):
+        captured = {}
+
+        def fake_invoke(messages):
+            captured["messages"] = messages
+            return AIMessage(content="Final Signal: HOLD\nConfidence: LOW\nReasoning:\n- budget\n")
+
+        monkeypatch.setattr("backend.agent.llm", _FakeLLM(fake_invoke))
+
+        dangling = AIMessage(content="", tool_calls=[{"name": "PriceTool", "args": {}, "id": "9"}])
+        state = make_state([HumanMessage(content="Ticker: AAPL."), dangling], iterations=MAX_ITERATIONS)
+        result = force_final(state)
+
+        sent = captured["messages"]
+        assert dangling not in sent
+        assert "Tool budget reached" in sent[-1].content
+        assert SIGNAL_RE.search(result["messages"][-1].content)
 
 
 class TestEnsureFinal:
     def test_appends_hold_fallback_when_signal_missing(self):
-        msg = AIMessage(content="The stock looks interesting but risky.")
+        msg = AIMessage(content="The stock looks interesting but risky.", id="msg-1")
         state = make_state([msg])
 
         result = ensure_final(state)
-        content = result["messages"][-1].content
+        fixed = result["messages"][-1]
 
-        assert SIGNAL_RE.search(content)
-        assert "Final Signal: HOLD" in content
+        assert SIGNAL_RE.search(fixed.content)
+        assert "Final Signal: HOLD" in fixed.content
+        # same id, so add_messages replaces the message instead of appending a copy
+        assert fixed.id == msg.id
 
     def test_leaves_content_unchanged_when_signal_already_present(self):
         original = "Final Signal: BUY\nConfidence: HIGH\nReasoning:\n- strong RSI\n"
@@ -60,7 +94,9 @@ class TestEnsureFinal:
 
         result = ensure_final(state)
 
-        assert result["messages"][-1].content == original
+        # nothing to fix: no state update, so the message history is not duplicated
+        assert result == {}
+        assert msg.content == original
 
 
 class _FakeLLM:

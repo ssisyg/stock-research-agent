@@ -57,6 +57,9 @@ class TestSentimentTool:
         assert isinstance(data["avg_sentiment"], float)
         assert isinstance(data["sample_headlines"], list)
         assert len(data["sample_headlines"]) <= 3
+        assert data["n_articles"] >= 1
+        assert data["window_days"] == 14
+        assert data["latest_news_date"] is not None
 
     def test_unknown_ticker_reports_no_data(self, unknown_ticker):
         result = SentimentTool.invoke({"ticker": unknown_ticker})
@@ -74,12 +77,28 @@ class TestQuantTool:
         assert data["prediction"] in {"UP", "DOWN"}
         assert data["signal"] in {"BUY", "SELL", "HOLD"}
         assert 0.0 <= data["up_probability"] <= 1.0
-        assert len(data["top_shap_features"]) == 5
-        for feat in data["top_shap_features"]:
+        assert len(data["global_feature_importance"]) == 5
+        for feat in data["global_feature_importance"]:
             assert "feature" in feat and "mean_abs_shap" in feat
 
-        lo, hi = data["confidence_interval"]
-        assert 0.0 <= lo <= data["up_probability"] <= hi <= 1.0
+        drivers = data["prediction_drivers"]
+        assert len(drivers) == 5
+        for d in drivers:
+            assert d["direction"] in {"UP", "DOWN"}
+            assert (d["shap_value"] > 0) == (d["direction"] == "UP")
+        assert "confidence_interval" not in data
+
+    def test_drivers_differ_between_tickers(self, known_ticker):
+        a = QuantTool.invoke({"ticker": known_ticker})["data"]["prediction_drivers"]
+        b = QuantTool.invoke({"ticker": "NVDA"})["data"]["prediction_drivers"]
+
+        assert a != b
+
+    def test_lowercase_ticker_is_normalized(self, known_ticker):
+        result = QuantTool.invoke({"ticker": f" {known_ticker.lower()} "})
+
+        assert result["success"] is True
+        assert result["data"]["ticker"] == known_ticker
 
     def test_unknown_ticker_reports_missing_precomputed_data(self, unknown_ticker):
         result = QuantTool.invoke({"ticker": unknown_ticker})
@@ -112,7 +131,7 @@ class TestRAGTool:
             # relevance = 1 - cosine_distance; cosine distance can range
             # 0 (identical) to 2 (opposite), so relevance can legitimately
             # go negative for weakly/un-related results.
-            assert -1.0 <= item["relevance"] <= 1.0
+            assert 0.0 < item["relevance"] <= 1.0
             assert "headline" in item and "sentiment" in item
 
     def test_semantic_search_without_ticker_filter(self):

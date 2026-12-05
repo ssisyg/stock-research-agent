@@ -308,8 +308,9 @@ function ToolResultCard({ event }) {
   const c  = ok ? { dot:"#10b981", border:"rgba(16,185,129,0.2)", text:"#10b981" }
                 : { dot:"#f59e0b", border:"rgba(245,158,11,0.2)",  text:"#f59e0b" };
 
-  const shapData = ok && r.data?.top_shap_features
-    ? r.data.top_shap_features.map(f=>({name:f.feature, value:parseFloat(f.mean_abs_shap.toFixed(4))}))
+  // Per-prediction SHAP drivers (signed: + pushes UP, - pushes DOWN)
+  const shapData = ok && r.data?.prediction_drivers?.length
+    ? r.data.prediction_drivers.map(f=>({name:f.feature, value:parseFloat(f.shap_value.toFixed(4))}))
     : null;
 
   return (
@@ -334,15 +335,15 @@ function ToolResultCard({ event }) {
         <div style={{marginTop:10, animation:"fadeSlideIn .2s ease"}}>
           {shapData && (
             <div style={{marginBottom:10}}>
-              <div style={{fontSize:11, color:T.textMuted, marginBottom:6, letterSpacing:1}}>SHAP FEATURE IMPORTANCE</div>
+              <div style={{fontSize:11, color:T.textMuted, marginBottom:6, letterSpacing:1}}>SHAP DRIVERS FOR THIS PREDICTION (+ UP / - DOWN)</div>
               <ResponsiveContainer width="100%" height={100}>
                 <BarChart data={shapData} layout="vertical" margin={{left:0,right:8,top:0,bottom:0}}>
                   <XAxis type="number" tick={{fill:T.textMuted, fontSize:10}} axisLine={false} tickLine={false}/>
                   <YAxis type="category" dataKey="name" tick={{fill:T.textDim, fontSize:10, fontFamily:"'JetBrains Mono',monospace"}} width={90} axisLine={false} tickLine={false}/>
                   <Tooltip contentStyle={{background:"#0b0f18",border:"1px solid #1b2231",borderRadius:8,fontSize:11}}/>
                   <Bar dataKey="value" radius={[0,4,4,0]}>
-                    {shapData.map((_,i)=>(
-                      <Cell key={i} fill={`hsl(${205+i*18},85%,68%)`}/>
+                    {shapData.map((d,i)=>(
+                      <Cell key={i} fill={d.value >= 0 ? "#10b981" : "#f87171"}/>
                     ))}
                   </Bar>
                 </BarChart>

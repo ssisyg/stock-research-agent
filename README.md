@@ -42,7 +42,10 @@ flowchart LR
 ```
 
 The LangGraph state machine itself: `agent → (tools → agent)* → final_fix`,
-capped at 5 iterations, with LangSmith tracing every transition. See
+with a budget of 8 agent turns (the full workflow needs at most 6). If the
+budget runs out while the model still wants tools, a `force_final` node asks
+the LLM, without tools, for an answer from the results it already has.
+LangSmith traces every transition. See
 [`docs/HARNESS%20AND%20LOOP%20ENGINEERING.md`](./docs/HARNESS%20AND%20LOOP%20ENGINEERING.md)
 for how the harness (tools/context/observability/eval) and the loop
 (inner ReAct loop vs. the outer `watch_loop.py` scheduler) fit together.
@@ -193,7 +196,7 @@ wherever `App.jsx` expects them (see the frontend's own `README.md`).
 pytest -v
 ```
 
-37 tests across `tests/test_tools.py`, `test_memory.py`,
+45 tests across `tests/test_tools.py`, `test_memory.py`,
 `test_agent_logic.py`, and `test_main.py`. No real API key needed --
 every test that would otherwise hit the LLM mocks `llm_with_tools`
 directly (see `tests/test_agent_logic.py` for why this has to replace
@@ -257,10 +260,11 @@ Backtest over the test period (0.1% one-way cost):
 The all-signals strategy trails the equal-weight benchmark; the top-5
 variant beats it over this single test window, which is too short to
 treat as evidence of an edge. So `QuantTool` is best read as an
-explainability component: the agent uses its SHAP output to say which
-features (momentum, volatility, sentiment lags) are pushing in which
-direction, and its probability as one weak input among several, not as
-a forecast. See `data/models/model_comparison.csv` and
+explainability component: for every call it returns the SHAP values of
+that specific prediction (`prediction_drivers`, computed with the tree
+model's native TreeSHAP) so the agent can say which features push the
+model up or down, plus the model's test accuracy so the agent treats the
+probability as one weak input among several, not as a forecast. See `data/models/model_comparison.csv` and
 `data/backtest/backtest_results.csv`.
 
 ## Agent skill: `stock-research-brief`
@@ -289,6 +293,25 @@ pip install yfinance pandas            # transformers torch optional, for FinBER
 
 Then ask your agent something like "analyze NVDA".
 
+## Agent tools and guardrails
+
+| Tool | Returns |
+|---|---|
+| `PriceTool` | price, 1/5/20/60-day returns, distance from SMA 20/50/200, RSI, MACD and histogram, Bollinger %B, 20-day volatility, 52-week range, `data_as_of` and `is_stale` |
+| `SentimentTool` | FinBERT sentiment over the ticker's latest 14 days of news, article count, label counts, latest news date |
+| `QuantTool` | next-day direction and probability, per-prediction SHAP drivers, global SHAP importance, model test accuracy |
+| `RAGTool` | semantic search over company news and sector/macro news, relevance in 0-1 |
+| `SimilarCaseTool` | 20 nearest historical feature vectors and how often the next day was up |
+
+Guardrails:
+- Local price CSVs are used only when fresh (4 days or less); otherwise live
+  yfinance data is fetched, and a stale fallback is flagged `is_stale`.
+- Tickers are normalized (`" nvda "` -> `NVDA`) and validated by the API (422 on bad input).
+- `ensure_final` repairs an answer missing the `Final Signal` block by
+  replacing the message (same id), so the history is never duplicated.
+- `/analyze` streams with `agent_app.astream`, so one long analysis does
+  not block other requests.
+
 ## Known limitations
 
 - RAGTool is called conditionally (see `SYSTEM_PROMPT`'s RAGTOOL RULE
@@ -298,7 +321,8 @@ Then ask your agent something like "analyze NVDA".
   the agent reads precomputed scores from
   `data/sentiment/news_with_sentiment.csv` rather than running
   inference live, so sentiment is only as fresh as the last time
-  `06_sentiment_analysis.ipynb` was run.
+  `06_sentiment_analysis.ipynb` (or `scripts/daily_update.py`) was run;
+  `latest_news_date` in the tool output says how fresh it is.
 - `scikit-learn` is pinned to an exact version (`==1.8.0`) matching
   what `best_model.pkl` was trained with -- bump both together if you
   retrain.
